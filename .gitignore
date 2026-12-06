@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+training/artifacts*/
+training/*.zip
+training/*.log
