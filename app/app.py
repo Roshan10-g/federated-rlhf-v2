@@ -6,6 +6,7 @@ Run:  python app/app.py            (expects trained files in v2/artifacts/)
 import html
 import json
 import os
+import re
 
 import gradio as gr
 import torch
@@ -36,7 +37,8 @@ for key in RM_NAMES:
 
 # ---- answer generator ----------------------------------------------------
 gen_tok = AutoTokenizer.from_pretrained(GEN_MODEL)
-gen_model = AutoModelForCausalLM.from_pretrained(GEN_MODEL, torch_dtype="auto").to(DEVICE).eval()
+gen_model = AutoModelForCausalLM.from_pretrained(   # bf16 is very slow on most CPUs, so use fp32 there
+    GEN_MODEL, dtype=torch.float16 if DEVICE == "cuda" else torch.float32).to(DEVICE).eval()
 
 
 def encode(prompt, answer):
@@ -74,6 +76,13 @@ def generate(question, max_new_tokens):
 LETTERS = "ABCD"
 
 
+def light_markdown(text):
+    """Escape, then render only **bold** and collapse blank-line runs."""
+    t = html.escape(text)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
+    return re.sub(r"\n{3,}", "\n\n", t)
+
+
 def render(question, answers, scores):
     picks = {k: max(range(len(answers)), key=lambda i: s[i]) for k, s in scores.items()}
 
@@ -96,7 +105,7 @@ def render(question, answers, scores):
         tag = f"<span class='tag'>picked by {', '.join(who)}</span>" if who else ""
         cards += (f"<article class='answer{' chosen' if who else ''}'>"
                   f"<header><span class='letter'>{LETTERS[i]}</span>{tag}</header>"
-                  f"<div class='body'>{html.escape(a)}</div></article>")
+                  f"<div class='body'>{light_markdown(a)}</div></article>")
 
     return (f"<section class='scores'><p class='verdict'>{verdict}</p>"
             f"<table><thead><tr><th></th>{head}</tr></thead><tbody>{rows}</tbody></table>"
@@ -145,48 +154,82 @@ def results_table():
 
 
 CSS = """
-:root { --paper:#f6f4ef; --ink:#1d1d1b; --muted:#77736b; --line:#dcd8cf; --accent:#b5542c; }
-.gradio-container { background: var(--paper) !important; max-width: 920px !important; margin: 0 auto !important;
-  font-family: 'Inter', system-ui, sans-serif !important; color: var(--ink); }
-.gradio-container * { box-shadow: none !important; }
-#title h1 { font-family: 'Source Serif 4', Georgia, serif; font-weight: 600; font-size: 2rem; letter-spacing: -0.01em; margin: 8px 0 2px; }
-#title p { color: var(--muted); margin: 0 0 8px; font-size: 0.95rem; }
-.block, .form { background: transparent !important; border-color: var(--line) !important; }
-textarea, input { background: #fff !important; border: 1px solid var(--line) !important; border-radius: 6px !important; }
-button.primary { background: var(--ink) !important; color: var(--paper) !important; border: none !important; border-radius: 6px !important; }
+/* Crisp, readable text: native system fonts (ClearType on Windows), 16px base, dark text, no faded greys. */
+:root { --paper:#faf8f4; --card:#ffffff; --ink:#1a1a18; --soft:#45433e; --muted:#5f5b53; --line:#d9d4c9;
+  --accent:#a8461f; --accent-bg:#fbefe8;
+  --sans: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --serif: Georgia, "Times New Roman", serif;
+  --mono: Consolas, "Cascadia Mono", ui-monospace, Menlo, monospace; }
+html, body, gradio-app, .main, .wrap.app { background: var(--paper) !important; }
+body, .gradio-container, .gradio-container * { text-rendering: optimizeLegibility;
+  filter: none !important; backdrop-filter: none !important; text-shadow: none !important; box-shadow: none !important; }
+.gradio-container { max-width: 880px !important; margin: 0 auto !important; padding: 28px 20px 60px !important;
+  font-family: var(--sans) !important; font-size: 16px !important; line-height: 1.6; color: var(--ink) !important;
+  --color-accent: var(--ink); --slider-color: var(--ink); --loader-color: var(--accent); --color-accent-soft: #eee9df;
+  --body-text-color: var(--ink); --body-text-color-subdued: var(--muted); --block-label-text-color: var(--soft);
+  --input-placeholder-color: #8a857b; --block-label-text-size: 15px; --block-label-text-weight: 600;
+  --font: var(--sans); --font-mono: var(--mono); }
+/* Gradio fades the output while it works; keep the previous answer readable */
+.pending, .generating { opacity: 1 !important; }
+
+#title h1 { font-family: var(--serif); font-weight: 700; font-size: 2.1rem; line-height: 1.2; margin: 0 0 8px; color: var(--ink); }
+#title p { color: var(--soft); margin: 0 0 6px; font-size: 1.02rem; max-width: 660px; }
+#title .how { color: var(--muted); font-size: 0.95rem; margin-top: 10px; }
+#title .how b { color: var(--ink); font-weight: 600; }
+
+.block, .form { background: transparent !important; border-color: transparent !important; }
+textarea, input[type=text], input[type=number] { background: var(--card) !important; color: var(--ink) !important;
+  font-family: var(--sans) !important; font-size: 16px !important; border: 1px solid var(--line) !important;
+  border-radius: 8px !important; }
+textarea { padding: 12px 14px !important; }
+textarea:focus, input:focus { border-color: var(--ink) !important; }
+input[type=range] { accent-color: var(--ink); }
+button.primary { background: var(--ink) !important; color: #fff !important; border: none !important; border-radius: 8px !important;
+  font-family: var(--sans) !important; font-size: 16px !important; font-weight: 600 !important; min-height: 48px; }
 button.primary:hover { background: #000 !important; }
-.tab-nav button, [role=tab] { font-weight: 500 !important; }
-[role=tab][aria-selected=true] { color: var(--ink) !important; border-color: var(--ink) !important; }
-.verdict { font-size: 1.05rem; margin: 18px 0 10px; }
-.note { color: var(--muted); font-size: 0.85rem; margin: 6px 0 0; }
-.warn { color: var(--accent); font-size: 0.9rem; border-left: 2px solid var(--accent); padding-left: 10px; }
-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; }
-thead th { font-weight: 500; color: var(--muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
-.scores td { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 0.9rem; }
-.scores td.pick { outline: 1.5px solid var(--accent); outline-offset: -4px; color: var(--accent); font-weight: 600; }
-th.letter, .answer .letter { font-family: 'Source Serif 4', Georgia, serif; font-weight: 600; }
-.answers { margin-top: 26px; display: grid; gap: 12px; }
-.answer { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
-.answer.chosen { border-color: var(--accent); }
-.answer header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
-.answer .letter { font-size: 1.2rem; }
-.tag { font-size: 0.78rem; color: var(--accent); }
-.body { white-space: pre-wrap; line-height: 1.55; font-size: 0.93rem; }
-.results td.num { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+[role=tab] { font-family: var(--sans) !important; font-size: 15px !important; font-weight: 500 !important; color: var(--muted) !important; }
+[role=tab][aria-selected=true] { color: var(--ink) !important; font-weight: 600 !important; border-color: var(--ink) !important; }
+
+.verdict { font-size: 1.12rem; margin: 26px 0 12px; color: var(--ink); }
+.verdict b { color: var(--accent); }
+.note { color: var(--muted); font-size: 0.93rem; margin: 8px 0 0; }
+.warn { color: var(--accent); background: var(--accent-bg); font-size: 0.95rem; border-left: 3px solid var(--accent);
+  padding: 10px 14px; border-radius: 0 6px 6px 0; }
+
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; border: none !important; background: var(--card); }
+th, td { padding: 11px 14px; border: none !important; border-bottom: 1px solid var(--line) !important;
+  text-align: left; background: transparent !important; color: var(--ink); font-size: 15px; }
+thead th { font-weight: 600; color: var(--soft); font-size: 14px; border-bottom: 2px solid var(--ink) !important; }
+.scores td { font-family: var(--mono); font-size: 15px; }
+.scores td.pick { background: var(--accent-bg) !important; color: var(--accent); font-weight: 700; }
+th.letter, .answer .letter { font-family: var(--serif); font-weight: 700; color: var(--ink); }
+
+.answers { margin-top: 28px; display: grid; gap: 14px; }
+.answer { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; }
+.answer.chosen { border: 1.5px solid var(--accent); }
+.answer header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.answer .letter { font-size: 1.35rem; }
+.tag { font-size: 14px; font-weight: 600; color: var(--accent); background: var(--accent-bg); padding: 2px 10px; border-radius: 999px; }
+.body { white-space: pre-wrap; line-height: 1.65; font-size: 16px; color: var(--ink); }
+
+.results td.num { font-family: var(--mono); }
 .results .muted { color: var(--muted); }
-.results tr.ref td { color: var(--muted); }
-h3 { font-family: 'Source Serif 4', Georgia, serif; font-weight: 600; margin: 28px 0 6px; }
+.results tr.ref td { color: var(--muted); font-style: italic; }
+h3 { font-family: var(--serif); font-weight: 700; font-size: 1.3rem; margin: 32px 0 8px; color: var(--ink); }
+[data-testid=block-info], .block-info, label > span:first-child { font-size: 15px !important; font-weight: 600 !important; color: var(--soft) !important; }
 footer { display: none !important; }
 """
 
-HEAD = ('<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600'
-        '&family=JetBrains+Mono:wght@400;600&family=Source+Serif+4:wght@600&display=swap">')
+HEAD = ""
 
 with gr.Blocks(title="Federated reward models") as demo:
     gr.HTML("<div id='title'><h1>Which answer is best?</h1>"
-            "<p>Qwen writes four answers. Three reward models, trained centralized, federated, and federated "
-            "with differential privacy, each pick their favourite.</p></div>")
+            "<p>Ask anything. A small chatbot writes four different answers, and three judges pick the one "
+            "they like most.</p>"
+            "<p class='how'>The judges learned from the same kind of human feedback in three ways: "
+            "<b>Centralized</b> saw all the data in one place, <b>Federated</b> learned without the data "
+            "leaving each user, and <b>Federated + DP</b> also added privacy noise. "
+            "Do they still agree?</p></div>")
     with gr.Tab("Ask"):
         q = gr.Textbox(label="Question", placeholder="e.g. How do I keep basil alive indoors?", lines=2)
         with gr.Row():

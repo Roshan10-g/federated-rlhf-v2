@@ -22,7 +22,8 @@ v2/
     train_reward_models.py     source of truth (cells marked "# %%")
     train_reward_models.ipynb  Colab notebook, generated:  python build_notebook.py
     build_notebook.py
-  app/                         (next) the desktop UI
+  app/app.py                   the demo UI (Gradio)
+  artifacts/                   unzip the Colab output here
 ```
 
 ## Run the training (Colab)
@@ -37,6 +38,18 @@ The zip contains `centralized.pt`, `federated.pt`, `federated_dp.pt` (fp16), `ba
 
 To check the code on a laptop CPU in a few minutes (the numbers will be meaningless), run
 `SMOKE=1 python train_reward_models.py`.
+
+## Run the UI
+
+```
+pip install gradio torch transformers
+python app/app.py
+```
+
+Then open http://127.0.0.1:7860. The **Ask** tab has Qwen write 4 answers and shows each reward
+model's score and pick. The **Results** tab shows the accuracy table and plots from `results.json`.
+On a laptop CPU, one question takes about 1–2 minutes. Set `PORT=...` if 7860 is taken, and
+`ARTIFACTS=...` to point at another folder.
 
 ## What the training does
 

@@ -4,3 +4,4 @@ __pycache__/
 training/artifacts*/
 training/*.zip
 training/*.log
+*.log
