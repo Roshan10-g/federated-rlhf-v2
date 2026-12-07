@@ -1,23 +1,26 @@
 """Reward-model demo: Qwen writes 4 answers, 3 reward models each pick their favourite.
 
-Run:  python app/app.py            (expects trained files in v2/artifacts/)
+Run:  python app/app.py            (expects trained files in artifacts/)
       ARTIFACTS=path/to/folder python app/app.py
 """
 import html
 import json
 import os
 import re
+import sys
 
 import gradio as gr
 import torch
-from transformers import (AutoConfig, AutoModelForCausalLM, AutoModelForSequenceClassification,
-                          AutoTokenizer)
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+from fedrlhf.model import load_reward_model, load_tokenizer, score_answers  # noqa: E402
+from fedrlhf.utils import DEVICE  # noqa: E402
+
 ART = os.environ.get("ARTIFACTS", os.path.join(HERE, "..", "artifacts"))
 GEN_MODEL = "Qwen/Qwen2.5-0.5B-Instruct"
 N_ANSWERS = 4
-DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
 RM_NAMES = {"centralized": "Centralized", "federated": "Federated", "federated_dp": "Federated + DP"}
 
@@ -25,15 +28,9 @@ with open(os.path.join(ART, "results.json"), encoding="utf-8") as f:
     RESULTS = json.load(f)
 CFG = RESULTS["config"]
 
-# ---- reward models -------------------------------------------------------
-rm_tok = AutoTokenizer.from_pretrained(os.path.join(ART, "base"))
-rm_cfg = AutoConfig.from_pretrained(os.path.join(ART, "base"))
-REWARD_MODELS = {}
-for key in RM_NAMES:
-    m = AutoModelForSequenceClassification.from_config(rm_cfg)
-    state = torch.load(os.path.join(ART, f"{key}.pt"), map_location="cpu")
-    m.load_state_dict({k: v.float() if v.is_floating_point() else v for k, v in state.items()})
-    REWARD_MODELS[key] = m.to(DEVICE).eval()
+# ---- reward models (same encoding as training, from fedrlhf) --------------
+rm_tok = load_tokenizer(ART)
+REWARD_MODELS = {key: load_reward_model(ART, key) for key in RM_NAMES}
 
 # ---- answer generator ----------------------------------------------------
 gen_tok = AutoTokenizer.from_pretrained(GEN_MODEL)
@@ -41,23 +38,8 @@ gen_model = AutoModelForCausalLM.from_pretrained(   # bf16 is very slow on most 
     GEN_MODEL, dtype=torch.float16 if DEVICE == "cuda" else torch.float32).to(DEVICE).eval()
 
 
-def encode(prompt, answer):
-    """Same encoding as training: [CLS] prompt(cut) [SEP] answer(cut) [SEP]."""
-    p = rm_tok(prompt, add_special_tokens=False)["input_ids"][:CFG["max_prompt_tokens"]]
-    a = rm_tok(answer, add_special_tokens=False)["input_ids"][:CFG["max_len"] - len(p) - 3]
-    return [rm_tok.cls_token_id] + p + [rm_tok.sep_token_id] + a + [rm_tok.sep_token_id]
-
-
-@torch.no_grad()
 def score(model, prompt, answers):
-    seqs = [encode(prompt, a) for a in answers]
-    L = max(map(len, seqs))
-    ids = torch.full((len(seqs), L), rm_tok.pad_token_id)
-    mask = torch.zeros((len(seqs), L), dtype=torch.long)
-    for i, s in enumerate(seqs):
-        ids[i, :len(s)] = torch.tensor(s)
-        mask[i, :len(s)] = 1
-    return model(input_ids=ids.to(DEVICE), attention_mask=mask.to(DEVICE)).logits.squeeze(-1).tolist()
+    return score_answers(model, rm_tok, prompt, answers, CFG)
 
 
 @torch.no_grad()
