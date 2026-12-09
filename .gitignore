@@ -6,3 +6,5 @@ __pycache__/
 artifacts*/
 *.zip
 *.log
+
+node_modules/
